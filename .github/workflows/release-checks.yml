@@ -1,0 +1,31 @@
+name: Release workflow tests
+on: [push, pull_request, workflow_dispatch]
+permissions:
+  contents: read
+jobs:
+  fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+        with:
+          persist-credentials: false
+      - run: /usr/bin/python3 tests/check.py
+      - name: Prepare a synthetic package and SBOM
+        run: |
+          mkdir release
+          tar czf release/example-1.0.tgz README.md
+          echo '{"bomFormat":"CycloneDX","specVersion":"1.6","version":1,"metadata":{"component":{"name":"example","version":"1.0"}},"components":[]}' > release/example-1.0.cdx.json
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7
+        with:
+          name: release-input
+          path: release
+          if-no-files-found: error
+  validate:
+    needs: fixture
+    uses: ./.github/workflows/sbom-validate.yml
+    with:
+      component: example
+      version: '1.0'
+  review:
+    if: github.event_name == 'pull_request'
+    uses: ./.github/workflows/dependency-review.yml

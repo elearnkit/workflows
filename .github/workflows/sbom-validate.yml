@@ -1,0 +1,72 @@
+name: Check release files
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+    outputs:
+      subject:
+        value: ${{ jobs.validate.outputs.subject }}
+      sbom:
+        value: ${{ jobs.validate.outputs.sbom }}
+      manifest:
+        value: ${{ jobs.validate.outputs.manifest }}
+permissions:
+  contents: read
+jobs:
+  validate:
+    runs-on: ubuntu-latest
+    outputs:
+      subject: ${{ steps.check.outputs.subject }}
+      sbom: ${{ steps.check.outputs.sbom }}
+      manifest: ${{ steps.check.outputs.manifest }}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-input
+          path: release
+      - id: check
+        name: Check CycloneDX identity and calculate SHA-256 checksums
+        working-directory: release
+        shell: bash
+        env:
+          COMPONENT: ${{ inputs.component }}
+          VERSION: ${{ inputs.version }}
+        run: |
+          set -euo pipefail
+          shopt -s nullglob dotglob
+          subjects=()
+          boms=()
+          for file in *; do
+            [[ "$file" =~ ^[a-zA-Z0-9][a-zA-Z0-9._+-]*$ && -f "$file" && -s "$file" && ! -L "$file" ]] || exit 1
+            case "$file" in
+              *.cdx.json|*-cyclonedx.json) boms+=("$file") ;;
+              *-cyclonedx.xml) ;;
+              *.jar|*.tgz|*.whl|*.nupkg|*.zip|*.tar.gz|*.crate) subjects+=("$file") ;;
+              *) echo "Unexpected release file"; exit 1 ;;
+            esac
+          done
+          if (( ${#boms[@]} != 1 || ${#subjects[@]} != 1 )); then
+            echo "Expected one CycloneDX JSON document and one package"
+            exit 1
+          fi
+          jq -es --arg name "$COMPONENT" --arg version "$VERSION" '
+            length == 1 and (.[0] |
+              .bomFormat == "CycloneDX" and
+              (.specVersion | test("^1[.][4567]$")) and
+              (.version | type == "number" and . >= 1 and floor == .) and
+              (.metadata.component.name == $name and $name != "") and
+              (.metadata.component.version == $version and $version != "") and
+              (.components | type == "array") and
+              all(.components[]; (.name | type == "string" and length > 0) and
+                                  (.type | type == "string" and length > 0))
+            )' "${boms[0]}"
+          {
+            echo "subject=${subjects[0]}"
+            echo "sbom=${boms[0]}"
+            echo "manifest=$(sha256sum -- * | base64 -w0)"
+          } >> "$GITHUB_OUTPUT"

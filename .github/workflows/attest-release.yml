@@ -1,0 +1,53 @@
+name: Validate and attest release
+on:
+  workflow_call:
+    inputs:
+      component:
+        required: true
+        type: string
+      version:
+        required: true
+        type: string
+    outputs:
+      manifest:
+        description: Base64-encoded SHA256SUMS for the validated files
+        value: ${{ jobs.validate.outputs.manifest }}
+permissions:
+  contents: read
+jobs:
+  validate:
+    uses: ./.github/workflows/sbom-validate.yml
+    with:
+      component: ${{ inputs.component }}
+      version: ${{ inputs.version }}
+  attest:
+    needs: validate
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      id-token: write
+      attestations: write
+    steps:
+      - name: Require a release event or manual dispatch
+        env:
+          EVENT: ${{ github.event_name }}
+        run: |
+          [[ "$EVENT" == release || "$EVENT" == workflow_dispatch ]]
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8
+        with:
+          name: release-input
+          path: release
+      - name: Verify downloaded files
+        working-directory: release
+        env:
+          MANIFEST: ${{ needs.validate.outputs.manifest }}
+        run: |
+          set -euo pipefail
+          printf '%s' "$MANIFEST" | base64 --decode | sha256sum --check --strict
+      - uses: actions/attest-build-provenance@4d101475d8b20a2381f78447822ac1eab6504dd8 # v4
+        with:
+          subject-path: release/${{ needs.validate.outputs.subject }}
+      - uses: actions/attest@1e69f48acb82d1966a394da916b4c1698aa569d6 # v4
+        with:
+          subject-path: release/${{ needs.validate.outputs.subject }}
+          sbom-path: release/${{ needs.validate.outputs.sbom }}
